@@ -2,6 +2,7 @@
 
 
 import argparse
+import ast
 import glob
 import importlib
 import json
@@ -138,7 +139,7 @@ DOMAIN_CONFIGS = {
 
 # Caches for dynamic discovery
 _model_types_cache: dict[str, set[str]] = {}
-_detection_hints_cache: dict[str, dict] = {}
+_detection_hints_cache: dict[tuple[str, bool], dict] = {}
 
 
 def _discover_model_types(domain: str) -> set[str]:
@@ -171,7 +172,33 @@ def _get_config_keys(config_class) -> set[str]:
     )
 
 
-def _discover_detection_hints(domain: str) -> dict:
+def _declared_hints(domain: str, model_type: str) -> Optional[dict]:
+    """Read literal hints without importing a model. None requests runtime discovery."""
+    source = Path(__file__).parent / domain / "models" / model_type / "__init__.py"
+    try:
+        text = source.read_text(encoding="utf-8")
+        if "DETECTION_HINTS" not in text:
+            return {}
+        tree = ast.parse(text)
+        refs = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Name) and n.id == "DETECTION_HINTS"
+        ]
+        if len(refs) != 1:
+            return None
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and node.targets == refs) or (
+                isinstance(node, ast.AnnAssign) and node.target is refs[0]
+            ):
+                value = ast.literal_eval(node.value)
+                return value if isinstance(value, dict) else None
+    except (OSError, SyntaxError, ValueError, TypeError):
+        return None
+    return None
+
+
+def _discover_detection_hints(domain: str, *, infer_config_keys: bool = True) -> dict:
     """
     Discover detection hints for all models in a domain.
 
@@ -188,49 +215,42 @@ def _discover_detection_hints(domain: str) -> dict:
     }
 
     for model_type in sorted(get_model_types(Domain(domain))):
-        module_path = f"mlx_audio.{domain}.models.{model_type}"
-        try:
-            module = importlib.import_module(module_path)
-
-            # Infer defaults from the model module.
-            if hasattr(module, "ModelConfig"):
-                hints["config_keys"][model_type] = _get_config_keys(module.ModelConfig)
-            hints["path_patterns"][model_type] = {
-                model_type,
-                model_type.replace("_", ""),
-                model_type.replace("_", "-"),
-            }
-
-            # Check for explicit detection hints
-            if hasattr(module, "DETECTION_HINTS"):
-                model_hints = module.DETECTION_HINTS
-                if "model_type_aliases" in model_hints:
-                    hints["model_type_aliases"][model_type] = set(
-                        model_hints["model_type_aliases"]
+        hints["path_patterns"][model_type] = {
+            model_type,
+            model_type.replace("_", ""),
+            model_type.replace("_", "-"),
+        }
+        model_hints = None if infer_config_keys else _declared_hints(domain, model_type)
+        if model_hints is None:
+            try:
+                module = importlib.import_module(
+                    f"mlx_audio.{domain}.models.{model_type}"
+                )
+                if infer_config_keys and hasattr(module, "ModelConfig"):
+                    hints["config_keys"][model_type] = _get_config_keys(
+                        module.ModelConfig
                     )
-                if "config_keys" in model_hints:
-                    hints["config_keys"][model_type] = set(model_hints["config_keys"])
-                if "architectures" in model_hints:
-                    hints["architectures"][model_type] = set(
-                        model_hints["architectures"]
-                    )
-                if "path_patterns" in model_hints:
-                    hints["path_patterns"][model_type] = set(
-                        model_hints["path_patterns"]
-                    )
-
-        except ImportError:
+                model_hints = getattr(module, "DETECTION_HINTS", {})
+            except ImportError:
+                if infer_config_keys:
+                    model_hints = _declared_hints(domain, model_type)
+        if not isinstance(model_hints, dict):
             continue
+        for key in hints:
+            if key in model_hints:
+                hints[key][model_type] = set(model_hints[key])
 
     return hints
 
 
-def get_detection_hints(domain: Domain) -> dict:
-    """Get detection hints for a domain (cached)."""
-    domain_str = domain.value
-    if domain_str not in _detection_hints_cache:
-        _detection_hints_cache[domain_str] = _discover_detection_hints(domain_str)
-    return _detection_hints_cache[domain_str]
+def get_detection_hints(domain: Domain, *, infer_config_keys: bool = True) -> dict:
+    """Path and alias matching only need declared hints. Scoring also needs inferred keys."""
+    key = (domain.value, infer_config_keys)
+    if key not in _detection_hints_cache:
+        _detection_hints_cache[key] = _discover_detection_hints(
+            domain.value, infer_config_keys=infer_config_keys
+        )
+    return _detection_hints_cache[key]
 
 
 def get_model_path(path_or_hf_repo: str, revision: Optional[str] = None) -> Path:
@@ -283,7 +303,9 @@ def _resolve_model_type(model_type: str, domain: Domain) -> Optional[str]:
     if model_type in get_model_types(domain):
         return model_type
 
-    aliases = get_detection_hints(domain).get("model_type_aliases", {})
+    aliases = get_detection_hints(domain, infer_config_keys=False).get(
+        "model_type_aliases", {}
+    )
     for candidate, candidate_aliases in sorted(aliases.items()):
         if model_type in candidate_aliases:
             return candidate
@@ -338,7 +360,7 @@ def _match_by_path(model_path: Path) -> Optional[tuple[Domain, str]]:
     best_pattern_length = -1
 
     for domain in Domain:
-        hints = get_detection_hints(domain)
+        hints = get_detection_hints(domain, infer_config_keys=False)
         for model_type, patterns in sorted(hints.get("path_patterns", {}).items()):
             for pattern in patterns:
                 if pattern in path_str and len(pattern) > best_pattern_length:
