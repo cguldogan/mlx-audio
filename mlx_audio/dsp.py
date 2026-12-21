@@ -826,7 +826,6 @@ def compute_deltas_kaldi(
         return mx.zeros(original_shape, dtype=specgram.dtype)
 
     specgram = specgram.reshape(-1, original_shape[-1])
-    num_features = specgram.shape[0]
 
     n = (win_length - 1) // 2
     kernel_size = 2 * n + 1
@@ -841,15 +840,10 @@ def compute_deltas_kaldi(
         padded = mx.pad(specgram, [(0, 0), (n, n)])
 
     kernel_weights = mx.arange(-n, n + 1, dtype=padded.dtype)
-    time_steps = padded.shape[1] - 2 * n
-    output = mx.zeros((num_features, time_steps), dtype=padded.dtype)
-
-    for i in range(time_steps):
-        window = padded[:, i : i + kernel_size]
-        weighted = window * kernel_weights
-        output[:, i] = mx.sum(weighted, axis=1) / denom
-
-    return output.reshape(original_shape)
+    frames = original_shape[-1]
+    windows = mx.stack([padded[:, i : i + frames] for i in range(kernel_size)], axis=-1)
+    output = mx.sum(windows * kernel_weights, axis=-1) / denom
+    return output.astype(specgram.dtype).reshape(original_shape)
 
 
 def mel_scale_kaldi(freq: mx.array) -> mx.array:

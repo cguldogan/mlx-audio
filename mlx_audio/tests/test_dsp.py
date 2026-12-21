@@ -805,3 +805,47 @@ def test_compute_deltas_kaldi_empty_input(shape, mode):
     actual = compute_deltas_kaldi(specgram, win_length=5, mode=mode)
     assert actual.shape == shape
     assert actual.dtype == specgram.dtype
+
+
+@pytest.mark.parametrize(
+    "shape,win_length", [((3, 1), 5), ((2, 3, 4), 8), ((3, 33), 21), ((60, 496), 5)]
+)
+@pytest.mark.parametrize("mode", ["edge", "constant"])
+@pytest.mark.parametrize("dtype", [np.float16, np.float32])
+def test_compute_deltas_kaldi_matches_reference(shape, win_length, mode, dtype):
+    import mlx.core as mx
+
+    from mlx_audio.dsp import compute_deltas_kaldi
+
+    frames = np.random.default_rng(42).standard_normal(
+        (*shape[:-2], shape[-1], shape[-2])
+    )
+    spec = frames.astype(dtype).swapaxes(-1, -2)
+    radius = (win_length - 1) // 2
+    padding = [(0, 0)] * (spec.ndim - 1) + [(radius, radius)]
+    padded = np.pad(spec.astype(np.float64), padding, mode=mode)
+    expected = np.zeros(shape, dtype=np.float64)
+    for i in range(1, radius + 1):
+        left = padded[..., radius - i : radius - i + shape[-1]]
+        right = padded[..., radius + i : radius + i + shape[-1]]
+        expected += i * (right - left)
+    expected /= 2 * sum(i * i for i in range(1, radius + 1))
+
+    actual = compute_deltas_kaldi(
+        mx.array(frames.astype(dtype)).swapaxes(-1, -2), win_length, mode
+    )
+    assert actual.shape == shape
+    assert actual.dtype == mx.array(spec).dtype
+    np.testing.assert_allclose(
+        np.array(actual), expected, atol=2e-3 if dtype == np.float16 else 1e-6, rtol=0
+    )
+
+
+def test_compute_deltas_kaldi_vmap():
+    import mlx.core as mx
+
+    from mlx_audio.dsp import compute_deltas_kaldi
+
+    spec = mx.arange(48, dtype=mx.float32).reshape(2, 3, 8)
+    actual = mx.vmap(compute_deltas_kaldi)(spec)
+    np.testing.assert_allclose(np.array(actual), np.array(compute_deltas_kaldi(spec)))
