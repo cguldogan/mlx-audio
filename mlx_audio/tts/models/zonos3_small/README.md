@@ -49,7 +49,8 @@ sound = next(model.generate_sound("Rain on a tin roof, distant thunder.", max_se
 ```
 
 A clip to transcribe can be up to 300 s; pass earlier text as `context` to continue a
-longer recording.
+longer recording. On an M4 Pro with 64 GB, the 4-bit model transcribed 239 s of audio in
+77 s, and a 239 s voice reference took 54 s to read; memory peaked at 44 GB.
 
 ## Not ported
 
@@ -62,3 +63,6 @@ the release this port leaves out), and batched serving.
 hf download Zyphra/ZONOS3-Small --include "zonos3/*" --local-dir ZONOS3-Small
 python -m mlx_audio.tts.models.zonos3_small.convert ZONOS3-Small/zonos3 OUT --experts nvfp4
 ```
+
+`--experts q8` and `--experts bf16` convert the other released formats. The bf16 output
+(about 125 GB) has only been tested on a small random model.

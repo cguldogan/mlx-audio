@@ -5,7 +5,8 @@
 ``SOURCE`` is the repository's ``zonos3`` directory. The released expert
 quantizations are carried over as they are, never requantized: ``nvfp4`` codes and
 scales are copied, and ``q8`` codes are stored as the same values in MLX's affine
-form. Dense weights stay in their released bfloat16.
+form. Dense weights stay in their released bfloat16. ``bf16`` experts are untested at
+full size.
 """
 
 from __future__ import annotations
